@@ -70,6 +70,7 @@ async function readError(res, provider) {
     401: 'API key sai hoặc chưa nhập. Kiểm tra lại trong Cài đặt.',
     403: 'Key không có quyền dùng model này.',
     404: 'Không tìm thấy model. Kiểm tra lại tên model trong Cài đặt.',
+    400: provider === 'OpenAI' ? 'Model không nhận yêu cầu này. Thử model khác (ví dụ gpt-4o, gpt-4.1, gpt-5) hoặc giảm "Số ký tự tối đa" trong Cài đặt.' : '',
     413: 'Nội dung quá dài. Giảm "Số ký tự tối đa" trong Cài đặt.',
     429: 'Bị giới hạn tốc độ hoặc hết quota. Thử lại sau ít phút.',
   }[res.status] || (res.status >= 500 ? 'Lỗi phía máy chủ nhà cung cấp, thử lại sau.' : '');
@@ -157,16 +158,97 @@ async function callAnthropic({ apiKey, model, system, messages, maxTokens, effor
 
 /* -------------------------- OpenAI --------------------------- */
 
+const CUT_NOTE = '\n\n[…phần sau đã được cắt bớt cho vừa giới hạn ngữ cảnh của model]';
+
+/**
+ * Mỗi đời model OpenAI nhận một bộ tham số khác nhau. Khi bị 400 vì tham số, sửa body theo đúng lời báo lỗi để gửi lại.
+ * Trả về body mới, hoặc null nếu lỗi không thuộc loại sửa được.
+ * - max_tokens không được nhận -> max_completion_tokens, và ngược lại;
+ * - số token đầu ra vượt mức model cho -> hạ xuống đúng mức đó;
+ * - nội dung vượt ngữ cảnh của model -> cắt bớt tin nhắn dài nhất;
+ * - model không nhận json_schema -> json_object (vẫn yêu cầu JSON);
+ * - model không nhận vai system -> gộp system vào tin nhắn đầu của người dùng;
+ * - stream_options / tham số lạ khác mà lỗi nêu tên -> bỏ đi.
+ */
+export function adjustOpenAIBody(body, message) {
+  const msg = String(message || '');
+  const b = { ...body };
+  const tokKey = 'max_completion_tokens' in b ? 'max_completion_tokens' : 'max_tokens';
+  const otherKey = tokKey === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens';
+  const named = (re) => re.test(msg);
+
+  const cap = msg.match(/at most (\d+) (?:completion|output) tokens/i);
+  if (cap && b[tokKey] > Number(cap[1])) { b[tokKey] = Number(cap[1]); return b; }
+
+  if (named(/context length|context_length|context window|too many tokens|reduce the length/i)) {
+    const limit = Number(msg.match(/maximum context length is (\d+)/i)?.[1] || 0);
+    const inMsgs = Number(msg.match(/\((\d+) in the messages/i)?.[1] || msg.match(/messages resulted in (\d+) tokens/i)?.[1] || 0);
+    const out = Number(b[tokKey] || 0);
+    let ratio = limit && inMsgs ? (limit - out - 1000) / inMsgs : 0.6;
+    if (limit && out > limit / 2) { b[tokKey] = Math.floor(limit / 4); ratio = (limit - b[tokKey] - 1000) / (inMsgs || limit * 2); }
+    ratio = Math.max(0.1, Math.min(0.9, ratio));
+    let longest = -1;
+    (b.messages || []).forEach((m, i) => {
+      if (typeof m.content === 'string' && (longest < 0 || m.content.length > b.messages[longest].content.length)) longest = i;
+    });
+    if (longest < 0 || b.messages[longest].content.length < 2000) return null;
+    b.messages = b.messages.map((m, i) => (i === longest ? { ...m, content: m.content.slice(0, Math.floor(m.content.length * ratio)) + CUT_NOTE } : m));
+    return b;
+  }
+
+  if (named(new RegExp(`'?${tokKey}'?[^.]*(not supported|unsupported|unrecognized)|(unsupported|unrecognized)[^.]*'?${tokKey}\\b`, 'i'))) {
+    b[otherKey] = b[tokKey];
+    delete b[tokKey];
+    return b;
+  }
+
+  if (b.response_format?.type === 'json_schema' && named(/response_format|json_schema|structured output/i)) {
+    b.response_format = { type: 'json_object' };
+    const all = (b.messages || []).map((m) => (typeof m.content === 'string' ? m.content : '')).join(' ');
+    if (!/json/i.test(all)) b.messages = [...b.messages, { role: 'user', content: 'Chỉ trả về JSON.' }];
+    return b;
+  }
+
+  const sys = (b.messages || []).findIndex((m) => m.role === 'system' || m.role === 'developer');
+  if (sys >= 0 && named(/'?(system|developer)'?/i) && named(/role/i)) {
+    const sysText = b.messages[sys].content;
+    const rest = b.messages.filter((_, i) => i !== sys);
+    const first = rest.findIndex((m) => m.role === 'user');
+    if (first < 0) return null;
+    const u = rest[first];
+    rest[first] = typeof u.content === 'string'
+      ? { ...u, content: `${sysText}\n\n---\n\n${u.content}` }
+      : { ...u, content: [{ type: 'text', text: sysText }, ...u.content] };
+    b.messages = rest;
+    return b;
+  }
+
+  const param = msg.match(/(?:unsupported|unrecognized|unknown)[^']*'([a-z_]+)'/i)?.[1] || msg.match(/'([a-z_]+)' is not supported/i)?.[1];
+  if (param && param in b && !['model', 'messages', tokKey].includes(param)) { delete b[param]; return b; }
+  return null;
+}
+
+/** Gửi tới OpenAI. Bị 400 vì tham số thì sửa body bằng adjustOpenAIBody và gửi lại, tối đa 4 lần. */
+async function openaiFetch(apiKey, body, { signal } = {}) {
+  let b = body;
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` }, body: JSON.stringify(b), signal,
+    });
+    if (res.status !== 400 || attempt >= 4) return res;
+    const msg = await res.clone().json().then((j) => j?.error?.message || '').catch(() => '');
+    const next = adjustOpenAIBody(b, msg);
+    if (!next) return res;
+    b = next;
+  }
+}
+
 async function callOpenAI({ apiKey, model, system, messages, maxTokens, schema, schemaName }) {
   const usesCompletionTokens = /^(o\d|gpt-5)/.test(model || '');
   const body = { model, messages: [{ role: 'system', content: system }, ...messages.map(openaiMsg)] };
   if (schema) body.response_format = { type: 'json_schema', json_schema: { name: schemaName || 'output', strict: true, schema } };
   body[usesCompletionTokens ? 'max_completion_tokens' : 'max_tokens'] = maxTokens;
-  const res = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify(body),
-  });
+  const res = await openaiFetch(apiKey, body);
   if (!res.ok) await readError(res, 'OpenAI');
   const data = await res.json();
   const choice = data.choices?.[0];
@@ -486,9 +568,7 @@ async function streamOpenAI({ apiKey, model, system, messages, maxTokens, onText
       : { role: m.role, content: m.content }))],
   };
   body[usesCompletionTokens ? 'max_completion_tokens' : 'max_tokens'] = maxTokens;
-  const res = await fetch('https://api.openai.com/v1/chat/completions', {
-    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` }, body: JSON.stringify(body), signal,
-  });
+  const res = await openaiFetch(apiKey, body, { signal });
   if (!res.ok) await readError(res, 'OpenAI');
   let usage = null;
   let stopReason = '';

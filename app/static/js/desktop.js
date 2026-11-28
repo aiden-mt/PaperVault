@@ -29,6 +29,8 @@ export const desktop = {
   openPath: (path) => call('open_path', path),
   openUrl: (url) => call('open_url', url),
   attention: () => call('attention'),
+  titleBar: (bg, fg, dark, border) => call('title_bar', bg, fg, dark, border),
+  clipboard: () => call('clipboard_read'),
   notify: (title, body = '', hash = '') => call('notify', title, body, hash),
   closeChoice: (action) => call('close_choice', action),
   restart: () => call('restart'),

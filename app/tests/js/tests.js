@@ -385,6 +385,59 @@ try {
     eq(dropPdfVersions(q).patch.pdfVersions, []);
     eq(dropPdfVersions(q).drop.length, MAX_PDF_VERSIONS);
   });
+
+  await test('OpenAI 400: tự sửa tham số theo lời báo lỗi rồi gửi lại', async () => {
+    const { adjustOpenAIBody } = await import('/js/llm.js');
+    const base = { model: 'm', messages: [{ role: 'system', content: 'Trả về JSON.' }, { role: 'user', content: 'x'.repeat(10000) }], max_tokens: 32000,
+      response_format: { type: 'json_schema', json_schema: { name: 'o', strict: true, schema: {} } } };
+    let b = adjustOpenAIBody(base, 'max_tokens is too large: 32000. This model supports at most 16384 completion tokens, whereas you provided 32000.');
+    eq(b.max_tokens, 16384);
+    b = adjustOpenAIBody(base, "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.");
+    eq([b.max_tokens, b.max_completion_tokens], [undefined, 32000]);
+    b = adjustOpenAIBody({ ...base, max_tokens: 16000 }, "This model's maximum context length is 128000 tokens. However, you requested 166000 tokens (150000 in the messages, 16000 in the completion).");
+    ok(b.messages[1].content.length < 10000 && b.messages[1].content.length > 6000 && /cắt bớt/.test(b.messages[1].content), 'cắt tin nhắn dài nhất theo tỉ lệ');
+    eq(b.messages[0].content, 'Trả về JSON.');
+    b = adjustOpenAIBody(base, "Invalid parameter: 'response_format' of type 'json_schema' is not supported with this model.");
+    eq(b.response_format, { type: 'json_object' });
+    b = adjustOpenAIBody(base, "Unsupported value: 'messages[0].role' does not support 'system' with this model.");
+    eq([b.messages.length, b.messages[0].role, b.messages[0].content.startsWith('Trả về JSON.')], [1, 'user', true]);
+    b = adjustOpenAIBody({ ...base, stream_options: { include_usage: true } }, "Unrecognized request argument supplied: 'stream_options'");
+    ok(!('stream_options' in b), 'bỏ tham số lạ');
+    eq(adjustOpenAIBody(base, 'Incorrect API key provided'), null);
+    ok(base.max_tokens === 32000 && base.messages.length === 2, 'không sửa body gốc');
+  });
+
+  await test('Menu chuột phải: mục theo ngữ cảnh, nhận diện ô nhập', async () => {
+    const { menuItems, editableOf } = await import('/js/contextmenu.js');
+    const ids = (o) => menuItems(o).map((x) => (x.sep ? '|' : `${x.id}${x.disabled ? '-' : ''}`)).join(' ');
+    eq(ids({ editable: true, selected: true }), 'cut copy paste | selectAll');
+    eq(ids({ editable: true }), 'cut- copy- paste | selectAll');
+    eq(ids({ editable: true, readOnly: true, selected: true }), 'copy selectAll');
+    eq(ids({ selected: true, link: 'https://x' }), 'copy | copyLink');
+    eq(ids({ link: 'https://x' }), 'copyLink');
+    eq(menuItems({}), []);
+    const box = document.createElement('div');
+    box.innerHTML = '<input id="a" type="text"><input id="b" type="checkbox"><textarea id="c" readonly></textarea><div id="d" contenteditable="true"><p><b id="e">x</b></p></div><span id="f">y</span>';
+    document.body.appendChild(box);
+    try {
+      eq(editableOf(box.querySelector('#a'))?.el.id, 'a');
+      eq(editableOf(box.querySelector('#b')), null);
+      eq(editableOf(box.querySelector('#c'))?.readOnly, true);
+      eq(editableOf(box.querySelector('#e'))?.el.id, 'd');
+      eq(editableOf(box.querySelector('#f')), null);
+    } finally { box.remove(); }
+  });
+
+  await test('Tra arXiv dự phòng qua OpenAlex khi máy chủ không ra mạng', async () => {
+    const { openAlexArxivSource, openAlexAbstract } = await import('/js/papersearch.js');
+    eq(openAlexAbstract({ world: [1], Hello: [0], again: [2] }), 'Hello world again');
+    eq(openAlexAbstract(null), '');
+    const s = openAlexArxivSource({ title: ' Consistency  and Uncertainty ', publication_year: 2024,
+      authorships: [{ author: { display_name: 'Zaid Khan' } }, { author: { display_name: 'Yun Fu' } }], abstract_inverted_index: { We: [0], study: [1] } }, '2404.10193v2');
+    eq([s.title, s.authors, s.year, s.arxivId, s.pdfUrl, s.kind], ['Consistency and Uncertainty', 'Zaid Khan, Yun Fu', '2024', '2404.10193v2', 'https://arxiv.org/pdf/2404.10193', 'abstract (OpenAlex)']);
+    ok(s.text.includes('Abstract:\nWe study'), 'có abstract trong text');
+    eq(openAlexArxivSource({ title: '' }, '1'), null);
+  });
 } catch (e) {
   results.push({ name: 'nạp module', ok: false, error: String(e?.stack || e) });
 }

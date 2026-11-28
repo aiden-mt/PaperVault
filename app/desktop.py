@@ -9,6 +9,7 @@ tự động rơi về chế độ "app window" của Chrome/Edge (cửa sổ kh
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -264,6 +265,16 @@ class DesktopApi:
         except Exception:
             return False
 
+    def clipboard_read(self):
+        """Nội dung clipboard cho lệnh Dán của menu chuột phải (WebView2 không cho trang tự đọc clipboard).
+        Trả về {"text": chữ, "bmp": ảnh dạng file .bmp mã hoá base64 hoặc ""}."""
+        return read_clipboard()
+
+    def title_bar(self, bg="", fg="", dark=False, border=""):
+        """Tô thanh tiêu đề của cửa sổ cùng màu với thanh trên cùng của app thay vì màu mặc định của Windows.
+        bg / fg / border dạng "#rrggbb". Windows 11 nhận màu tuỳ ý. Windows 10 chỉ đổi được sáng / tối."""
+        return set_title_bar(bg, fg, dark, border)
+
     def notify(self, title, body="", hash_=""):
         """Thông báo của Windows (qua biểu tượng khay); bấm thông báo thì mở app tới trang hash_. False nếu không có khay."""
         if _tray is None or not _tray.ok:
@@ -296,6 +307,118 @@ class DesktopApi:
 
 LOCK_FILE = server.DATA / "app.lock"
 WEBVIEW_DIR = server.DATA / "webview"
+
+
+def dib_to_bmp(dib):
+    """Ảnh CF_DIB của clipboard (BITMAPINFO + điểm ảnh) -> file .bmp đầy đủ: thêm BITMAPFILEHEADER 14 byte."""
+    import struct
+    if len(dib) < 40:
+        return b""
+    size, _, _, _, bits, compression = struct.unpack_from("<IiiHHI", dib, 0)
+    colors = struct.unpack_from("<I", dib, 32)[0] if size >= 36 else 0
+    masks = 12 if size == 40 and compression == 3 else 0  # BI_BITFIELDS: ba mặt nạ màu nằm sau header
+    table = (colors or (1 << bits)) * 4 if bits <= 8 else colors * 4
+    offset = 14 + size + masks + table
+    return b"BM" + struct.pack("<IHHI", 14 + len(dib), 0, 0, offset) + dib
+
+
+def read_clipboard():
+    out = {"text": "", "bmp": ""}
+    if not sys.platform.startswith("win"):
+        return out
+    import base64
+    import ctypes
+    import time
+    from ctypes import wintypes
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalSize.restype = ctypes.c_size_t
+    kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
+    for _ in range(10):  # ứng dụng khác đang giữ clipboard thì chờ một chút
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.03)
+    else:
+        return out
+    try:
+        h = user32.GetClipboardData(13)  # CF_UNICODETEXT
+        if h:
+            p = kernel32.GlobalLock(h)
+            if p:
+                try:
+                    out["text"] = ctypes.wstring_at(p)
+                finally:
+                    kernel32.GlobalUnlock(h)
+        h = user32.GetClipboardData(8)  # CF_DIB
+        if h:
+            p = kernel32.GlobalLock(h)
+            if p:
+                try:
+                    n = kernel32.GlobalSize(h)
+                    if 0 < n <= 60 * 1024 * 1024:
+                        out["bmp"] = base64.b64encode(dib_to_bmp(ctypes.string_at(p, n))).decode("ascii")
+                finally:
+                    kernel32.GlobalUnlock(h)
+    finally:
+        user32.CloseClipboard()
+    return out
+
+
+def _window_hwnd():
+    """Handle của cửa sổ app: lấy thẳng từ Form của pywebview, không được thì tìm theo tiêu đề."""
+    if _window is None:
+        return 0
+    try:
+        return int(_window.native.Handle.ToInt64())
+    except Exception:
+        pass
+    try:
+        import ctypes
+        return ctypes.windll.user32.FindWindowW(None, _window.title) or 0
+    except Exception:
+        return 0
+
+
+def _colorref(hex_color):
+    """"#rrggbb" -> COLORREF 0x00BBGGRR của Windows, None nếu chuỗi không hợp lệ."""
+    m = re.fullmatch(r"#?([0-9a-fA-F]{6})", str(hex_color or "").strip())
+    if not m:
+        return None
+    r, g, b = (int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4))
+    return (b << 16) | (g << 8) | r
+
+
+def set_title_bar(bg="", fg="", dark=False, border=""):
+    if not sys.platform.startswith("win"):
+        return False
+    hwnd = _window_hwnd()
+    if not hwnd:
+        return False
+    try:
+        import ctypes
+        dwm = ctypes.windll.dwmapi
+
+        def put(attr, value):
+            v = ctypes.c_int(value)
+            return dwm.DwmSetWindowAttribute(ctypes.c_void_p(hwnd), attr, ctypes.byref(v), ctypes.sizeof(v)) == 0
+
+        # Nút thu nhỏ / phóng to / đóng theo sáng / tối. 20 từ Windows 10 20H1, 19 cho các bản trước đó.
+        if not put(20, 1 if dark else 0):
+            put(19, 1 if dark else 0)
+        ok = False
+        for attr, color in ((35, bg), (36, fg), (34, border or bg)):  # CAPTION_COLOR, TEXT_COLOR, BORDER_COLOR (Windows 11)
+            c = _colorref(color)
+            if c is not None:
+                ok = put(attr, c) or ok
+        return ok
+    except Exception as e:
+        print("[title-bar]", repr(e))
+        return False
 
 
 def instance_running():

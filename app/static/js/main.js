@@ -7,6 +7,7 @@ import './selection-translate.js';
 import { applyAppearance, cachedAppearance } from './appearance.js';
 import { escapeHtml, download } from './util.js';
 import { whenReady, isDesktop, desktop } from './desktop.js';
+import { installContextMenu } from './contextmenu.js';
 import * as dashboard from './views/dashboard.js';
 import * as library from './views/library.js';
 import * as paper from './views/paper.js';
@@ -94,7 +95,22 @@ function applyTheme(theme) {
   if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
   else delete document.documentElement.dataset.theme;
   $('theme-label').textContent = currentTheme() === 'dark' ? 'Giao diện sáng' : 'Giao diện tối';
+  syncTitleBar();
 }
+
+/** "rgb(r, g, b)" của getComputedStyle -> "#rrggbb". */
+const toHex = (css) => {
+  const m = String(css).match(/\d+(\.\d+)?/g);
+  return m && m.length >= 3 ? `#${m.slice(0, 3).map((x) => Math.round(Number(x)).toString(16).padStart(2, '0')).join('')}` : '';
+};
+
+/** Bản desktop: thanh tiêu đề của Windows cùng màu với thanh trên cùng của app, đổi theo giao diện sáng / tối. */
+async function syncTitleBar() {
+  if (isEmbed || !(await whenReady())) return;
+  const bar = getComputedStyle(document.querySelector('.topbar') || document.body);
+  desktop.titleBar(toHex(bar.backgroundColor), toHex(getComputedStyle(document.body).color), currentTheme() === 'dark', toHex(bar.borderBottomColor));
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => syncTitleBar());
 
 $('theme-toggle').addEventListener('click', async () => {
   const next = currentTheme() === 'dark' ? 'light' : 'dark';
@@ -277,6 +293,7 @@ async function initDesktop() {
   else initSplit({ route, teardown, setActive });
   try { applyTheme(localStorage.getItem('pv-theme') || ''); } catch (_) { /* bỏ qua */ }
   applyAppearance(cachedAppearance()); // áp ngay bản đã nhớ, tránh nháy phông mặc định
+  installContextMenu(); // bản desktop: menu chuột phải Cắt / Sao chép / Dán (WebView2 tắt menu mặc định)
   await initDesktop();
   try {
     await loadAll();

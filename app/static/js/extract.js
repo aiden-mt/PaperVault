@@ -5,7 +5,8 @@ import { store, savePaper, saveTopic, findDuplicate, paperById } from './store.j
 import { extractPaper, NATIVE_PDF_PROVIDERS, hasCredentials, settingsFor, modelLabel } from './llm.js';
 import { suggestTopic } from './topics.js';
 import { extractPdfText, readFile, estimatePages } from './pdf.js';
-import { bytesToBase64, uid } from './util.js';
+import { bytesToBase64, uid, parseArxivId } from './util.js';
+import { openAlexArxivSource } from './papersearch.js';
 import { emptyExtraction } from './schema.js';
 
 /**
@@ -139,7 +140,17 @@ export async function acceptPdfFile(file) {
 /** Từ chuỗi người dùng nhập (arXiv/DOI/URL) -> source, tự tải PDF nếu có và provider nhận PDF. */
 export async function resolveQuery(query, { onStatus = () => {}, wantPdf = true } = {}) {
   onStatus('Đang tra cứu nguồn…');
-  const r = await api.resolve(query);
+  let r;
+  try {
+    r = await api.resolve(query);
+  } catch (e) {
+    // Máy chủ (Python) bị proxy / tường lửa chặn nhưng cửa sổ app vẫn ra mạng: thử OpenAlex thẳng từ trình duyệt.
+    const id = parseArxivId(query);
+    const w = id && await fetch(`https://api.openalex.org/works/doi:10.48550/arXiv.${encodeURIComponent(id.replace(/v\d+$/, ''))}?select=title,publication_year,authorships,abstract_inverted_index`)
+      .then((res) => (res.ok ? res.json() : null)).catch(() => null);
+    r = w && openAlexArxivSource(w, id);
+    if (!r) throw e;
+  }
   const source = {
     url: r.url || (query.startsWith('http') ? query : ''),
     title: r.title || '', authors: r.authors || '', venue: r.venue || '', year: r.year || '',

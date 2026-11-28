@@ -1860,6 +1860,38 @@ def parse_doi(s):
     return m.group(1).rstrip(".,;)") if m else None
 
 
+def net_reason(e):
+    """Lỗi khi tải từ mạng -> lời giải thích ngắn, để người dùng biết vì sao (mạng, SSL, bị chặn…)."""
+    if isinstance(e, urllib.error.HTTPError):
+        extra = {403: " (bị chặn)", 404: " (không tìm thấy)", 429: " (bị giới hạn tốc độ)"}.get(e.code, " (máy chủ tạm lỗi)" if e.code >= 500 else "")
+        return f"HTTP {e.code}{extra}"
+    reason = getattr(e, "reason", None)
+    low = f"{reason or ''} {e}".lower()
+    if isinstance(e, TimeoutError) or isinstance(reason, TimeoutError) or "timed out" in low or "10060" in low:
+        return "hết thời gian chờ (mạng chậm hoặc bị chặn)"
+    if "certificate" in low or "ssl" in low:
+        return "lỗi chứng chỉ SSL (phần mềm diệt virus / proxy kiểm tra HTTPS, hoặc đồng hồ máy sai)"
+    if "getaddrinfo" in low or "11001" in low or "11004" in low or "name or service not known" in low:
+        return "không tìm được máy chủ (mất mạng hoặc lỗi DNS)"
+    if "refused" in low or "10061" in low or "proxy" in low or "tunnel" in low:
+        return "kết nối bị từ chối (proxy / tường lửa)"
+    if "10054" in low or "reset" in low or "remote end closed" in low:
+        return "kết nối bị ngắt giữa chừng"
+    return str(reason or e)[:160]
+
+
+def fetch_openalex_arxiv(id_nov):
+    """Metadata một bài arXiv qua OpenAlex (DOI 10.48550/arXiv.ID), dùng khi arxiv.org không trả lời."""
+    _, _, raw, _ = http_get(f"https://api.openalex.org/works/doi:10.48550/arXiv.{urllib.parse.quote(id_nov)}?select={OPENALEX_SEL}", timeout=15)
+    w = json.loads(raw.decode("utf-8"))
+    return {
+        "title": re.sub(r"\s+", " ", w.get("title") or "").strip(),
+        "authors": ", ".join((a.get("author") or {}).get("display_name", "") for a in (w.get("authorships") or [])[:8]),
+        "year": str(w.get("publication_year") or ""),
+        "abstract": _openalex_abstract(w.get("abstract_inverted_index")),
+    }
+
+
 def fetch_arxiv(arxiv_id):
     """Metadata từ arXiv API + full text HTML nếu có."""
     id_nov = re.sub(r"v\d+$", "", arxiv_id)
@@ -1882,7 +1914,7 @@ def fetch_arxiv(arxiv_id):
             elif comment and arxiv_comment_is_venue(comment):
                 out["venue"] = f"arXiv preprint ({comment[:80]})"
     except Exception as e:
-        out["warnings"].append(f"arXiv API: {e}")
+        out["warnings"].append(f"arXiv API: {net_reason(e)}")
 
     try:
         st, ctype, raw, _ = http_get(f"https://arxiv.org/html/{arxiv_id}", timeout=40)
@@ -1898,7 +1930,7 @@ def fetch_arxiv(arxiv_id):
                 if not out["authors"]:
                     out["authors"] = ", ".join(meta_all(src, "citation_author")[:8])
     except Exception as e:
-        out["warnings"].append(f"arXiv HTML: {e}")
+        out["warnings"].append(f"arXiv HTML: {net_reason(e)}")
 
     # arXiv API chậm/lỗi và HTML không có tiêu đề -> đọc trang abstract như extension làm
     if not out["title"] or not out["abstract"]:
@@ -1915,14 +1947,38 @@ def fetch_arxiv(arxiv_id):
                 m = re.search(r"\[Submitted on [^\]]*?(\d{4})\]", page)
                 out["year"] = m.group(1) if m else ""
         except Exception as e:
-            out["warnings"].append(f"arXiv abs: {e}")
+            out["warnings"].append(f"arXiv abs: {net_reason(e)}")
+
+    # arxiv.org không trả lời (mạng chặn, quá tải…) -> lấy metadata từ OpenAlex rồi Semantic Scholar, PDF vẫn tải sau được
+    backup = ""
+    for name, get in (("OpenAlex", lambda: fetch_openalex_arxiv(id_nov)),
+                      ("Semantic Scholar", lambda: fetch_semantic_scholar(f"arXiv:{id_nov}", patient=False))):
+        if out["title"] and out["abstract"]:
+            break
+        try:
+            d = get()
+        except Exception as e:
+            out["warnings"].append(f"{name}: {net_reason(e)}")
+            continue
+        for k in ("title", "abstract", "authors", "year"):
+            if not out[k] and d.get(k):
+                out[k] = d[k]
+                backup = backup or name
 
     if not out["text"]:
         if out["abstract"]:
             out["text"] = f"Title: {out['title']}\nAuthors: {out['authors']}\n\nAbstract:\n{out['abstract']}"
-            out["kind"] = "abstract (arXiv)"
+            out["kind"] = f"abstract ({backup or 'arXiv'})"
         else:
-            raise ValueError("Không lấy được thông tin từ arXiv cho ID " + arxiv_id)
+            by_reason = {}  # cùng một lý do (thường gặp: SSL, mất mạng) thì gộp tên nguồn lại cho gọn
+            for w in out["warnings"]:
+                name, _, why = w.partition(": ")
+                by_reason.setdefault(why, []).append(name)
+            raise ValueError(f"Không lấy được thông tin từ arXiv cho ID {arxiv_id}. "
+                             + " · ".join(f"{', '.join(names)}: {why}" for why, names in by_reason.items())
+                             + ". Kiểm tra kết nối mạng, VPN hoặc proxy. Vẫn thêm được paper bằng cách tải PDF từ arxiv.org trên trình duyệt rồi thả file vào app.")
+    if backup:
+        out["warnings"].append(f"arxiv.org không trả lời, thông tin lấy từ {backup}.")
     return out
 
 

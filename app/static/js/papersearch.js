@@ -71,3 +71,30 @@ export const toBatchEntry = (it) => ({
   type: '', title: it.title, authors: it.authors, year: it.year, venue: it.venue,
   doi: it.doi, arxivId: it.arxivId, url: it.url, abstract: it.abstract,
 });
+
+/** Dựng lại abstract từ chỉ mục ngược của OpenAlex ({từ: [vị trí]}). */
+export function openAlexAbstract(inv) {
+  if (!inv || typeof inv !== 'object') return '';
+  const pos = [];
+  for (const [w, idx] of Object.entries(inv)) for (const i of idx || []) pos[i] = w;
+  return pos.filter((w) => w != null).join(' ');
+}
+
+/**
+ * Một work OpenAlex của bài arXiv -> dạng kết quả /api/resolve, dùng khi máy chủ của app không ra được mạng
+ * (proxy, tường lửa chặn Python) nhưng cửa sổ app vẫn ra được. Trả về null nếu không có tiêu đề.
+ */
+export function openAlexArxivSource(w, arxivId) {
+  const title = String(w?.title || '').replace(/\s+/g, ' ').trim();
+  if (!title) return null;
+  const id = String(arxivId).replace(/v\d+$/, '');
+  const authors = (w.authorships || []).slice(0, 8).map((a) => a?.author?.display_name || '').filter(Boolean).join(', ');
+  const abstract = openAlexAbstract(w.abstract_inverted_index);
+  return {
+    arxivId: String(arxivId), url: `https://arxiv.org/abs/${id}`, pdfUrl: `https://arxiv.org/pdf/${id}`,
+    title, authors, year: w.publication_year ? String(w.publication_year) : '', venue: 'arXiv preprint',
+    text: abstract ? `Title: ${title}\nAuthors: ${authors}\n\nAbstract:\n${abstract}` : '',
+    kind: abstract ? 'abstract (OpenAlex)' : '',
+    warnings: ['Máy chủ của app không ra được mạng, thông tin lấy từ OpenAlex qua cửa sổ app. Kiểm tra proxy / tường lửa nếu cần tải PDF.'],
+  };
+}

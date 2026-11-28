@@ -273,12 +273,66 @@ class LitSearchTest(unittest.TestCase):
         self.assertEqual(res["data"], {"items": [], "source": "", "total": 0})
 
 
+class DesktopHelpersTest(unittest.TestCase):
+    def test_clipboard_dib_becomes_bmp_file(self):
+        import struct
+        import desktop
+        # 2x1, 32 bit, BI_BITFIELDS (dạng ảnh chụp màn hình trong clipboard): header 40 + 3 mặt nạ màu 12 byte
+        dib = struct.pack("<IiiHHIIiiII", 40, 2, 1, 1, 32, 3, 8, 0, 0, 0, 0) + struct.pack("<III", 0xFF0000, 0xFF00, 0xFF) + bytes([1, 2, 3, 0, 4, 5, 6, 0])
+        bmp = desktop.dib_to_bmp(dib)
+        self.assertEqual(bmp[:2], b"BM")
+        self.assertEqual(struct.unpack_from("<I", bmp, 2)[0], len(bmp))
+        self.assertEqual(struct.unpack_from("<I", bmp, 10)[0], 14 + 40 + 12, "điểm ảnh nằm sau header và mặt nạ màu")
+        pal = struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 8, 0, 4, 0, 0, 0, 0) + bytes(256 * 4) + bytes(4)
+        self.assertEqual(struct.unpack_from("<I", desktop.dib_to_bmp(pal), 10)[0], 14 + 40 + 1024, "ảnh 8 bit có bảng 256 màu")
+        self.assertEqual(desktop.dib_to_bmp(b"short"), b"")
+
+    def test_title_bar_color_is_colorref(self):
+        import desktop
+        self.assertEqual(desktop._colorref("#171a21"), 0x211A17)
+        self.assertEqual(desktop._colorref("ffffff"), 0xFFFFFF)
+        self.assertIsNone(desktop._colorref("rgb(1,2,3)"))
+        self.assertIsNone(desktop._colorref(""))
+
+
 class ResolveTest(unittest.TestCase):
     def test_arxiv_comment_only_kept_when_it_names_a_venue(self):
         for c in ("Accepted at ICLR 2022", "CVPR'23 oral", "NeurIPS 2023", "To appear in TPAMI", "Published in Findings of ACL"):
             self.assertTrue(server.arxiv_comment_is_venue(c), c)
         for c in ("15 pages, 5 figures", "Draft V2 includes better baselines, experiments on GLUE", "v2: fixed typos", "Code at https://github.com/x/y", ""):
             self.assertFalse(server.arxiv_comment_is_venue(c), c)
+
+    def test_arxiv_falls_back_to_openalex_and_explains_failures(self):
+        openalex = json.dumps({"title": "Consistency  and Uncertainty", "publication_year": 2024,
+                               "authorships": [{"author": {"display_name": "Zaid Khan"}}],
+                               "abstract_inverted_index": {"We": [0], "study": [1]}}).encode()
+
+        def arxiv_down(url, timeout=40, max_bytes=0, headers=None):
+            if "arxiv.org" in url:
+                raise urllib.error.URLError(TimeoutError("timed out"))
+            if "api.openalex.org" in url:
+                return 200, "application/json", openalex, url
+            raise urllib.error.HTTPError(url, 429, "Too Many Requests", None, None)
+
+        def all_down(url, timeout=40, max_bytes=0, headers=None):
+            raise urllib.error.URLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+
+        orig_get, orig_sleep, orig_pace = server.http_get, server.time.sleep, server._s2_pace
+        server.time.sleep, server._s2_pace = (lambda s: None), (lambda: None)
+        try:
+            server.http_get = arxiv_down
+            src = server.fetch_arxiv("2404.10193")
+            server.http_get = all_down
+            with self.assertRaises(ValueError) as ctx:
+                server.fetch_arxiv("2404.10193")
+        finally:
+            server.http_get, server.time.sleep, server._s2_pace = orig_get, orig_sleep, orig_pace
+        self.assertEqual((src["title"], src["authors"], src["year"], src["kind"]), ("Consistency and Uncertainty", "Zaid Khan", "2024", "abstract (OpenAlex)"))
+        self.assertIn("We study", src["text"])
+        self.assertTrue(any("hết thời gian chờ" in w for w in src["warnings"]))
+        msg = str(ctx.exception)
+        self.assertIn("chứng chỉ SSL", msg)
+        self.assertEqual(msg.count("chứng chỉ SSL"), 1, "cùng một lý do thì gộp lại")
 
     def test_s2_quick_mode_gives_up_after_one_retry(self):
         calls, slept = [], []
