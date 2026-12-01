@@ -157,7 +157,13 @@ class DesktopApi:
             "dataDir": str(server.DATA),
             "configFile": str(server.HOME_DIR / "config.json"),
             "platform": sys.platform,
+            "customTitleBar": _custom_titlebar["on"],
         }
+
+    def window_action(self, action):
+        """Nút cửa sổ vẽ trong app (thanh tiêu đề kính): min / max (phóng to ↔ thu về) / close / resize-<cạnh>.
+        Trả về {"maximized": bool}."""
+        return window_action(action)
 
     def pick_folder(self, start=""):
         import webview
@@ -270,10 +276,11 @@ class DesktopApi:
         Trả về {"text": chữ, "bmp": ảnh dạng file .bmp mã hoá base64 hoặc ""}."""
         return read_clipboard()
 
-    def title_bar(self, bg="", fg="", dark=False, border=""):
+    def title_bar(self, bg="", fg="", dark=False, border="", glass=False):
         """Tô thanh tiêu đề của cửa sổ cùng màu với thanh trên cùng của app thay vì màu mặc định của Windows.
-        bg / fg / border dạng "#rrggbb". Windows 11 nhận màu tuỳ ý. Windows 10 chỉ đổi được sáng / tối."""
-        return set_title_bar(bg, fg, dark, border)
+        bg / fg / border dạng "#rrggbb". glass: dùng vật liệu kính Acrylic của Windows 11 cho thanh tiêu đề và nút cửa sổ.
+        Windows 11 nhận màu tuỳ ý. Windows 10 chỉ đổi được sáng / tối."""
+        return set_title_bar(bg, fg, dark, border, glass)
 
     def notify(self, title, body="", hash_=""):
         """Thông báo của Windows (qua biểu tượng khay); bấm thông báo thì mở app tới trang hash_. False nếu không có khay."""
@@ -369,6 +376,110 @@ def read_clipboard():
     return out
 
 
+_custom_titlebar = {"on": False, "proc": None, "old": None}
+
+
+def _frame_inset(hwnd):
+    """Độ dày viền kéo giãn (theo DPI của cửa sổ): cửa sổ phóng to tràn ra ngoài màn hình đúng chừng này."""
+    import ctypes
+    u = ctypes.windll.user32
+    try:
+        dpi = u.GetDpiForWindow(hwnd)
+        return u.GetSystemMetricsForDpi(33, dpi) + u.GetSystemMetricsForDpi(92, dpi)  # SM_CYFRAME + SM_CXPADDEDBORDER
+    except Exception:
+        return u.GetSystemMetrics(33) + u.GetSystemMetrics(92)
+
+
+def install_custom_titlebar(window):
+    """Thanh tiêu đề do app tự vẽ (kính, theo màu giao diện) thay cho thanh tiêu đề của Windows.
+    Giữ khung Windows để vẫn có viền kéo giãn, bóng, góc bo, Snap và phím Win+mũi tên: chỉ bỏ phần tiêu đề phía trên
+    bằng cách xử lý WM_NCCALCSIZE. Kéo cửa sổ / bấm đúp / chuột phải dùng vùng `app-region: drag` của WebView2.
+    Lỗi bất kỳ thì giữ nguyên thanh tiêu đề của Windows. Tắt bằng biến môi trường PV_NATIVE_TITLEBAR=1."""
+    if not sys.platform.startswith("win") or os.environ.get("PV_NATIVE_TITLEBAR") or _custom_titlebar["on"]:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        from System import Action  # pythonnet, có sẵn khi pywebview chạy bằng WinForms
+
+        form = window.native
+        hwnd = int(form.Handle.ToInt64())
+
+        def enable_regions():
+            core = form.webview.CoreWebView2
+            if not core.Settings.IsNonClientRegionSupportEnabled:
+                core.Settings.IsNonClientRegionSupportEnabled = True
+                core.Reload()  # tuỳ chọn này chỉ có hiệu lực từ lần tải trang kế tiếp
+        form.Invoke(Action(enable_regions))
+
+        u = ctypes.windll.user32
+        LRESULT = ctypes.c_ssize_t
+        WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+        u.CallWindowProcW.restype = LRESULT
+        u.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        u.SetWindowLongPtrW.restype = ctypes.c_void_p
+        u.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+
+        class NCCALCSIZE_PARAMS(ctypes.Structure):
+            _fields_ = [("rgrc", wintypes.RECT * 3), ("lppos", ctypes.c_void_p)]
+
+        debug = bool(os.environ.get("PV_TB_DEBUG"))
+
+        def proc(h, msg, wp, lp):
+            if debug and msg in (0x00A1, 0x00A3, 0x0112, 0x0084, 0x0231, 0x0214):
+                print(f"[tb] msg={msg:#06x} wp={wp:#x} lp={lp:#x}", flush=True)
+            if msg == 0x0083 and wp:  # WM_NCCALCSIZE: để Windows tính viền như thường rồi trả lại phần tiêu đề cho app
+                params = ctypes.cast(lp, ctypes.POINTER(NCCALCSIZE_PARAMS)).contents
+                top = params.rgrc[0].top
+                u.CallWindowProcW(_custom_titlebar["old"], h, msg, wp, lp)
+                params.rgrc[0].top = top + (_frame_inset(h) if u.IsZoomed(h) else 0)
+                return 0
+            return u.CallWindowProcW(_custom_titlebar["old"], h, msg, wp, lp)
+
+        cb = WNDPROC(proc)
+        _custom_titlebar["proc"] = cb  # giữ tham chiếu, không thì bị thu gom rác làm sập app
+        _custom_titlebar["old"] = u.SetWindowLongPtrW(hwnd, -4, ctypes.cast(cb, ctypes.c_void_p))  # GWLP_WNDPROC
+        u.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0027)  # SWP_FRAMECHANGED | NOMOVE | NOSIZE | NOZORDER
+        _custom_titlebar["on"] = True
+        try:  # báo trang vẽ thanh tiêu đề + nút cửa sổ (trang tải lại thì tự hỏi app_info)
+            window.evaluate_js("window.pvCustomTitleBar && window.pvCustomTitleBar(true)")
+        except Exception:
+            pass
+        return True
+    except Exception as e:
+        print("[title-bar] giữ thanh tiêu đề của Windows:", repr(e))
+        return False
+
+
+def window_action(action):
+    import ctypes
+    u = ctypes.windll.user32
+    hwnd = _window_hwnd()
+    if not hwnd:
+        return {"maximized": False}
+    if action == "min":
+        u.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+    elif action == "max":
+        u.ShowWindow(hwnd, 9 if u.IsZoomed(hwnd) else 3)  # SW_RESTORE / SW_MAXIMIZE
+    elif action == "close":
+        u.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE: đi qua hỏi thu xuống khay / thoát như nút ✕ của Windows
+    elif action.startswith("resize-"):
+        # Cạnh trên không còn viền của Windows: kéo dải mỏng ở mép trên trong app thì nhờ Windows chạy vòng kéo giãn
+        ht = {"top": 12, "topleft": 13, "topright": 14}.get(action[7:])  # HTTOP / HTTOPLEFT / HTTOPRIGHT
+        if ht and not u.IsZoomed(hwnd):
+            from ctypes import wintypes
+            from System import Action
+            pt = wintypes.POINT()
+            u.GetCursorPos(ctypes.byref(pt))
+            lp = (pt.y & 0xFFFF) << 16 | (pt.x & 0xFFFF)
+
+            def start():  # chạy trên luồng giao diện: nhả chuột khỏi WebView rồi để Windows chạy vòng kéo giãn như ở viền thật
+                u.ReleaseCapture()
+                u.SendMessageW(hwnd, 0x00A1, ht, lp)  # WM_NCLBUTTONDOWN
+            _window.native.BeginInvoke(Action(start))
+    return {"maximized": bool(u.IsZoomed(hwnd))}
+
+
 def _window_hwnd():
     """Handle của cửa sổ app: lấy thẳng từ Form của pywebview, không được thì tìm theo tiêu đề."""
     if _window is None:
@@ -393,7 +504,7 @@ def _colorref(hex_color):
     return (b << 16) | (g << 8) | r
 
 
-def set_title_bar(bg="", fg="", dark=False, border=""):
+def set_title_bar(bg="", fg="", dark=False, border="", glass=False):
     if not sys.platform.startswith("win"):
         return False
     hwnd = _window_hwnd()
@@ -410,6 +521,14 @@ def set_title_bar(bg="", fg="", dark=False, border=""):
         # Nút thu nhỏ / phóng to / đóng theo sáng / tối. 20 từ Windows 10 20H1, 19 cho các bản trước đó.
         if not put(20, 1 if dark else 0):
             put(19, 1 if dark else 0)
+        # DWMWA_SYSTEMBACKDROP_TYPE (Windows 11 22H2+): 3 = Acrylic (kính mờ), 1 = không. Kính thì để màu thanh tiêu đề
+        # về mặc định (0xFFFFFFFF) cho lớp Acrylic hiện ra, chữ và nút theo sáng / tối.
+        put(38, 3 if glass else 1)
+        if glass:
+            ok = False
+            for attr in (35, 36, 34):
+                ok = put(attr, 0xFFFFFFFF) or ok
+            return ok
         ok = False
         for attr, color in ((35, bg), (36, fg), (34, border or bg)):  # CAPTION_COLOR, TEXT_COLOR, BORDER_COLOR (Windows 11)
             c = _colorref(color)
@@ -574,6 +693,11 @@ def run_pywebview(url):
             _tray.remove()
         os._exit(0)
 
+    def on_loaded():
+        if not _custom_titlebar["on"]:
+            threading.Thread(target=install_custom_titlebar, args=(window,), daemon=True).start()
+
+    window.events.loaded += on_loaded
     window.events.closing += on_closing
     window.events.closed += on_closed
     start_tray()

@@ -1,7 +1,7 @@
 // Thêm paper: từ link/arXiv/DOI, file PDF, text dán tay, nhập hàng loạt, file .bib/.ris, và hộp thư từ extension.
 import { api } from '../api.js';
 import { store, topicById, findDuplicate, refreshInbox } from '../store.js';
-import { escapeHtml, fmtSize, fmtRelative } from '../util.js';
+import { escapeHtml, fmtSize, fmtRelative, STATUS_LABEL } from '../util.js';
 import { $, toast, setStatus, spinner, showProgress, confirmDialog, selectAllHtml, syncSelectAll } from '../ui.js';
 import { runExtraction, savePaperFromExtraction, acceptPdfFile, resolveQuery, saveMetadataOnly } from '../extract.js';
 import { renderSections } from '../render.js';
@@ -10,7 +10,7 @@ import { parseReferences } from '../bib.js';
 import { zoteroCardHtml, bindZoteroCard } from '../zotero.js';
 import { renderBatch, addEntries } from './batch.js';
 import { runJob, getJob, jobRunning, followJob } from '../bgjobs.js';
-import { isPaperIdentifier, searchItem, sortItems, matchLibrary, toBatchEntry } from '../papersearch.js';
+import { isPaperIdentifier, searchItem, sortItems, matchLibrary, toBatchEntry, researchQueries } from '../papersearch.js';
 import { titleHtml } from '../richtext.js';
 
 let pendingFiles = [];
@@ -101,10 +101,14 @@ function drawTab() {
     body.innerHTML = `<label class="field"><span class="label-text">Tên paper, từ khoá, link, arXiv ID hoặc DOI</span>
       <div class="row"><input type="search" id="add-q" placeholder="visual question answering hallucination · LEAML · 2401.12345 · 10.1145/… · https://…"><button id="add-resolve" class="primary">Tìm</button></div>
       <span class="hint">Gõ tên paper hoặc từ khoá để tìm như Google Scholar (Semantic Scholar, OpenAlex dự phòng). Dán link, arXiv ID hay DOI thì app tra cứu thẳng, tự tải abstract + full text hoặc file PDF nếu có.</span></label>
+      <div id="add-suggest" class="add-suggest"></div>
       <div id="add-preview"></div>
-      <div id="add-search"></div>`;
+      <div id="add-search"></div>
+      <div id="add-lib-recent"></div>`;
     $('add-resolve').addEventListener('click', submitQuery);
     $('add-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitQuery(); });
+    drawSuggest();
+    drawLibRecent();
     $('add-q').focus();
     if (search.q && search.items.length) { $('add-q').value = search.q; drawSearch(); }
   } else if (state.tab === 'pdf') {
@@ -207,6 +211,43 @@ function parseBib(filename) {
 /* ---------------- Link ---------------- */
 
 /** Ô nhập ở tab đầu: link / arXiv ID / DOI thì tra cứu thẳng, còn lại là tên paper / từ khoá thì tìm kiếm. */
+const RECENT_KEY = 'pv-add-recent';
+const recentQueries = () => { try { return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]').filter((x) => typeof x === 'string'); } catch (_) { return []; } };
+function rememberQuery(q) {
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify([q, ...recentQueries().filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 6))); } catch (_) { /* bộ nhớ trình duyệt bị chặn */ }
+}
+
+/** Gợi ý tìm nhanh: cụm từ khoá lấy từ đề tài của bạn và các lần tìm gần đây. Bấm là tìm luôn. */
+function drawSuggest() {
+  const box = $('add-suggest');
+  if (!box) return;
+  const mine = researchQueries(store.settings.myResearch);
+  const recent = recentQueries();
+  const chips = (list) => list.map((q) => `<button type="button" class="chip" data-q="${escapeHtml(q)}">${escapeHtml(q)}</button>`).join('');
+  box.innerHTML = (mine.length ? `<div class="sg-row"><span class="sg-l">Theo đề tài của bạn</span>${chips(mine)}</div>` : '<div class="sg-row"><span class="sg-l">Gợi ý</span><span class="hint" style="margin:0">Mô tả <a href="#/settings">đề tài của bạn</a> trong Cài đặt để có gợi ý tìm paper sát hướng nghiên cứu.</span></div>')
+    + (recent.length ? `<div class="sg-row"><span class="sg-l">Tìm gần đây</span>${chips(recent)}<button type="button" class="ghost sm" data-clear-recent>Xoá</button></div>` : '');
+  box.onclick = (e) => {
+    if (e.target.closest('[data-clear-recent]')) { try { localStorage.removeItem(RECENT_KEY); } catch (_) { /* bỏ qua */ } drawSuggest(); return; }
+    const b = e.target.closest('[data-q]');
+    if (!b) return;
+    $('add-q').value = b.dataset.q;
+    submitQuery();
+  };
+}
+
+/** Paper vừa thêm: mở lại nhanh để đọc tiếp hoặc trích xuất. Tự ẩn khi đang có kết quả tìm / bản xem trước (CSS). */
+function drawLibRecent() {
+  const box = $('add-lib-recent');
+  if (!box) return;
+  const list = store.papers.filter((p) => !p.deletedAt).sort((a, b) => String(b.createdAt || b.updatedAt || '').localeCompare(String(a.createdAt || a.updatedAt || ''))).slice(0, 6);
+  if (!list.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<div class="card al-card"><div class="row"><h2 style="margin:0">Vừa thêm gần đây</h2><span class="spacer"></span><a href="#/library" class="sm-link">Mở Thư viện →</a></div>
+    <div class="al-list">${list.map((p) => {
+    const t = topicById(p.topicId);
+    return `<a class="al-row" href="#/paper/${p.id}"><span class="al-t">${titleHtml(p.title || 'Không tên')}</span><span class="al-m">${t ? `<span class="badge topic" style="--c:${escapeHtml(t.color || '#888')}"><i></i>${escapeHtml(t.name)}</span>` : ''}<span class="badge">${escapeHtml(STATUS_LABEL[p.status || 'to-read'] || '')}</span>${p.pdfId ? '<span class="badge">PDF</span>' : ''}<span class="hint" style="margin:0">${escapeHtml(fmtRelative(p.createdAt || p.updatedAt))}</span></span></a>`;
+  }).join('')}</div></div>`;
+}
+
 function submitQuery() {
   const q = $('add-q').value.trim();
   if (!q) return;
@@ -222,7 +263,7 @@ const PAGE = 20;
 
 async function runSearch(q, { more = false } = {}) {
   if (search.loading) return;
-  if (!more) Object.assign(search, { q, items: [], offset: 0, total: 0, source: '', picked: new Set() });
+  if (!more) { Object.assign(search, { q, items: [], offset: 0, total: 0, source: '', picked: new Set() }); rememberQuery(q); drawSuggest(); }
   search.loading = true;
   $('add-preview').innerHTML = '';
   $('add-result').innerHTML = '';
@@ -355,9 +396,12 @@ async function resolveLink({ fallback = null } = {}) {
       if (!fallback) throw e;
       src = sourceFromSearch(fallback, e.message.replace(/\.$/, ''));
     }
+    if (!$('add-preview')) return; // người dùng đã rời trang trong lúc tra cứu
     state.source = src;
     setStatus('add-status', '');
-    $('add-preview').innerHTML = `<div class="source-preview">
+    // Bài đã có trong thư viện: báo ngay ở bản xem trước để khỏi trích xuất lại cho tốn token
+    const have = findDuplicate({ url: src.url, arxivId: src.arxivId, doi: src.doi, title: src.title });
+    $('add-preview').innerHTML = `${have ? `<div class="dup-warn">Thư viện đã có bài này: <a href="#/paper/${have.id}"><b>${escapeHtml(have.title || '')}</b></a>. Mở bài đó, hoặc vẫn trích xuất để tạo bản mới.</div>` : ''}<div class="source-preview">
       <div><b>${escapeHtml(src.title || '(chưa rõ tên)')}</b></div>
       <div class="hint">${escapeHtml(src.authors || '')}${src.year ? ` · ${escapeHtml(src.year)}` : ''}${src.venue ? ` · ${escapeHtml(src.venue)}` : ''}${src.citationCount != null ? ` · ↗ ${src.citationCount} trích dẫn` : ''}</div>
       <div class="row wrap" style="margin-top:6px"><span class="badge">${escapeHtml(src.kind || 'không rõ')}</span><span class="badge">${(src.text || '').length.toLocaleString('vi-VN')} ký tự</span>${src.pdfBytes ? `<span class="badge accent">PDF ${fmtSize(src.pdfBytes.length)}</span>` : (src.pdfUrl ? '<span class="badge">có link PDF</span>' : '')}${src.arxivId ? `<span class="badge">arXiv:${escapeHtml(src.arxivId)}</span>` : ''}</div>
@@ -373,7 +417,7 @@ async function resolveLink({ fallback = null } = {}) {
     });
   } catch (e) {
     setStatus('add-status', escapeHtml(e.message), 'err');
-  } finally { $('add-resolve').disabled = false; }
+  } finally { const b = $('add-resolve'); if (b) b.disabled = false; }
 }
 
 /* ---------------- PDF ---------------- */

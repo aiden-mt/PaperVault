@@ -98,3 +98,19 @@ export function openAlexArxivSource(w, arxivId) {
     warnings: ['Máy chủ của app không ra được mạng, thông tin lấy từ OpenAlex qua cửa sổ app. Kiểm tra proxy / tường lửa nếu cần tải PDF.'],
   };
 }
+
+/**
+ * Cụm từ khoá để gợi ý tìm paper, tách từ mô tả đề tài của người dùng (Cài đặt → Đề tài của bạn).
+ * Ưu tiên cụm tiếng Anh / thuật ngữ (VQA, BLIP-2…), bỏ cụm quá ngắn hoặc quá dài. Tối đa max cụm.
+ */
+export function researchQueries(text, max = 5) {
+  const parts = String(text || '')
+    .split(/[\n,.;:()–—]|\s+(?:và|cho|với|dùng|trên|của|là|để|and|for|with|using|on)\s+/i)
+    .map((s) => s.replace(/^(tôi|mình|em|đang|làm|nghiên cứu|về|vấn đề chính|bài toán)\s+/gi, '').trim())
+    .filter((s) => { const n = s.split(/\s+/).length; return s.length >= 3 && n <= 6; });
+  const score = (s) => (/[A-Z]{2,}|[a-z]+-\d|\d/.test(s) ? 2 : 0) + (/^[\x20-\x7e]+$/.test(s) ? 1 : 0);
+  const seen = new Set();
+  return parts.sort((a, b) => score(b) - score(a))
+    .filter((s) => { const k = s.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
+    .slice(0, max);
+}

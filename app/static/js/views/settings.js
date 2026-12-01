@@ -10,6 +10,7 @@ import { TRANSLATE_LANGS, translateConfig } from '../translate.js';
 import { buildLibraryFiles } from '../markdown.js';
 import { isDesktop, desktop } from '../desktop.js';
 import { applyAppearance, normalizeAppearance, DEFAULT_APPEARANCE, UI_FONTS, READ_FONTS, LINE_HEIGHTS } from '../appearance.js';
+import { lookControlsHtml, bindLookControls, currentAppearance } from '../lookpanel.js';
 
 /** Gợi ý model cho ô nhập (datalist); người dùng vẫn gõ được model id bất kỳ. */
 const MODEL_SUGGEST = {
@@ -167,6 +168,12 @@ export async function render(root, { query } = {}) {
         <span class="hint">Thu xuống khay: app chạy ở biểu tượng cạnh đồng hồ, vẫn nhắc việc bằng thông báo của Windows.</span></label>
       <div class="row wrap" style="margin-top:8px"><button id="st-restart" class="sm">Khởi động lại</button><button id="st-quit" class="sm danger">Thoát PaperVault</button><span class="hint">Cửa sổ nhớ kích thước và vị trí lần trước. Thoát hẳn: chuột phải biểu tượng ở khay → Thoát.</span></div></section>` : ''}
 
+    <section class="card" id="st-look-card"><h2>Giao diện &amp; cá nhân hoá</h2>
+      <p class="hint" style="margin-top:0">Đổi là thấy ngay và được lưu luôn. Nút <b>bảng màu</b> trên thanh trên cùng mở nhanh các tuỳ chọn này ở mọi trang.</p>
+      <div id="st-look">${lookControlsHtml()}</div>
+      <div class="row" style="margin-top:10px"><button id="lk-reset" class="sm">Về giao diện mặc định</button></div>
+    </section>
+
     <section class="card" id="st-font-card"><h2>Phông chữ &amp; cỡ chữ</h2>
       <p class="hint" style="margin-top:0">Đổi là thấy ngay và được lưu luôn, không cần bấm Lưu cài đặt.</p>
       <div class="form-grid">
@@ -187,10 +194,19 @@ export async function render(root, { query } = {}) {
     <div class="sticky-actions"><button id="st-save" class="primary">Lưu cài đặt</button><span id="st-save-status" class="status"></span></div>
   </div>`;
 
+  // Màn hình rộng: xếp các thẻ thành hai cột (CSS columns) cho đỡ trống hai bên, thanh Lưu vẫn ở dưới cùng.
+  {
+    const page = root.querySelector('.settings-page');
+    const cols = document.createElement('div');
+    cols.className = 'st-cols';
+    page.querySelectorAll(':scope > section.card').forEach((c) => cols.appendChild(c));
+    page.insertBefore(cols, page.querySelector(':scope > .sticky-actions'));
+  }
+
   // ---- Phông chữ & cỡ chữ: áp ngay, lưu sau 400 ms kể từ lần đổi cuối
   let apTimer = 0;
   const readFont = (id) => ($(id).value === '__custom' ? $(`${id}-custom`).value : $(id).value);
-  const apNow = () => ({ uiFont: readFont('ap-ui-font'), uiScale: Number($('ap-ui-scale').value), readFont: readFont('ap-read-font'), readScale: Number($('ap-read-scale').value), lineHeight: Number($('ap-lh').value) });
+  const apNow = () => ({ ...currentAppearance(), uiFont: readFont('ap-ui-font'), uiScale: Number($('ap-ui-scale').value), readFont: readFont('ap-read-font'), readScale: Number($('ap-read-scale').value), lineHeight: Number($('ap-lh').value) });
   const apChanged = () => {
     const a = applyAppearance(apNow());
     $('ap-ui-scale-v').textContent = `${a.uiScale}%`;
@@ -510,6 +526,18 @@ Tạp chí:  ${i.sjr ? `SJR ${i.sjr.year} · ${i.sjr.count.toLocaleString('vi-VN
   for (const id of ['st-budget', 'st-budget-mode', 'st-budget-warn']) $(id).addEventListener('change', saveBudget);
   drawBudget();
   // Mở từ thông báo ngân sách (#/settings?s=usage): cuộn tới thẻ chi phí.
+  bindLookControls($('st-look'));
+  $('lk-reset').addEventListener('click', () => {
+    const d = DEFAULT_APPEARANCE;
+    applyAppearance({ ...currentAppearance(), look: d.look, palette: d.palette, custom: d.custom, glass: d.glass, density: d.density, radius: d.radius });
+    const fresh = document.createElement('div');
+    fresh.id = 'st-look';
+    fresh.innerHTML = lookControlsHtml();
+    $('st-look').replaceWith(fresh);
+    bindLookControls(fresh);
+    saveSettings({ appearance: currentAppearance() });
+  });
+  if (query?.get('s') === 'look') setTimeout(() => $('st-look-card')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 100);
   if (query?.get('s') === 'usage') setTimeout(() => $('st-usage-card')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 100);
 
   /* ---------- sao lưu .zip ---------- */

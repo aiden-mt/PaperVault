@@ -6,6 +6,7 @@ import { topicBadge } from '../ui.js';
 import { hasCredentials } from '../llm.js';
 import { api } from '../api.js';
 import { primaryRank } from '../venue.js';
+import { titleHtml } from '../richtext.js';
 
 function card(p) {
   const e = p.extraction || {};
@@ -15,7 +16,7 @@ function card(p) {
       <div class="meta">${topicBadge(topicOf(p))}<span class="badge st-${p.status || 'to-read'}">${STATUS_LABEL[p.status || 'to-read']}</span>
         ${e.year ? `<span class="badge">${escapeHtml(e.year)}</span>` : ''}${p.rating ? `<span class="stars">${'★'.repeat(p.rating)}</span>` : ''}
         <span class="hint">${fmtRelative(p.updatedAt)}</span></div>
-      <div class="line"><b>Điểm mới:</b> ${escapeHtml(e.novelty || '—')}</div>
+      <div class="line"><b>Điểm mới:</b> ${e.novelty ? titleHtml(e.novelty) : '—'}</div>
     </div></div>`;
 }
 

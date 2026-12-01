@@ -8,6 +8,7 @@ import { applyAppearance, cachedAppearance } from './appearance.js';
 import { escapeHtml, download } from './util.js';
 import { whenReady, isDesktop, desktop } from './desktop.js';
 import { installContextMenu } from './contextmenu.js';
+import { toggleLookPopover } from './lookpanel.js';
 import * as dashboard from './views/dashboard.js';
 import * as library from './views/library.js';
 import * as paper from './views/paper.js';
@@ -108,16 +109,46 @@ const toHex = (css) => {
 async function syncTitleBar() {
   if (isEmbed || !(await whenReady())) return;
   const bar = getComputedStyle(document.querySelector('.topbar') || document.body);
-  desktop.titleBar(toHex(bar.backgroundColor), toHex(getComputedStyle(document.body).color), currentTheme() === 'dark', toHex(bar.borderBottomColor));
+  desktop.titleBar(toHex(bar.backgroundColor), toHex(getComputedStyle(document.body).color), currentTheme() === 'dark', toHex(bar.borderBottomColor), document.documentElement.classList.contains('glass'));
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => syncTitleBar());
 
-$('theme-toggle').addEventListener('click', async () => {
-  const next = currentTheme() === 'dark' ? 'light' : 'dark';
+/** Đặt chế độ sáng / tối / theo Windows (''), nhớ cho lần sau và báo cho các khung chia đôi. */
+function setTheme(next) {
   applyTheme(next);
-  try { localStorage.setItem('pv-theme', next); } catch (_) { /* bỏ qua */ }
+  try { if (next) localStorage.setItem('pv-theme', next); else localStorage.removeItem('pv-theme'); } catch (_) { /* bỏ qua */ }
   eachPane((w) => w.pvApplyTheme?.(next));
+  window.dispatchEvent(new CustomEvent('pv-theme-changed', { detail: next }));
+}
+$('theme-toggle').addEventListener('click', () => setTheme(currentTheme() === 'dark' ? 'light' : 'dark'));
+window.addEventListener('pv-set-theme', (e) => setTheme(e.detail || ''));
+$('btn-look')?.addEventListener('click', (e) => toggleLookPopover(e.currentTarget));
+window.addEventListener('pv-appearance', () => syncTitleBar());
+
+/* ---------- Thanh tiêu đề do app tự vẽ (bản desktop): nút cửa sổ kiểu kính, kéo / bấm đúp qua app-region ---------- */
+function setMaxIcon(r) { if (r) document.documentElement.classList.toggle('win-max', !!r.maximized); }
+function customTitleBar(on) {
+  if (isEmbed) return;
+  document.documentElement.classList.toggle('tb-custom', !!on);
+  $('wc').hidden = !on;
+  document.querySelectorAll('.wc-edge').forEach((x) => { x.hidden = !on; });
+  if (on) desktop.windowAction('state').then(setMaxIcon);
+}
+window.pvCustomTitleBar = customTitleBar;
+$('wc').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-wc]');
+  if (b) desktop.windowAction(b.dataset.wc).then(setMaxIcon);
 });
+document.querySelectorAll('.wc-edge').forEach((x) => x.addEventListener('mousedown', (e) => {
+  if (e.button === 0) { e.preventDefault(); desktop.windowAction(`resize-${x.dataset.edge}`); }
+}));
+let wcTimer = 0;
+window.addEventListener('resize', () => {
+  if (!document.documentElement.classList.contains('tb-custom')) return;
+  clearTimeout(wcTimer);
+  wcTimer = setTimeout(() => desktop.windowAction('state').then(setMaxIcon), 150);
+});
+whenReady().then(async (ok) => { if (ok && !isEmbed) { const i = await desktop.info(); if (i?.customTitleBar) customTitleBar(true); } });
 
 /* ---------- Tìm kiếm toàn cục ---------- */
 
@@ -213,6 +244,19 @@ function showPalette(q = '') {
     } catch (_) { /* không với tới cửa sổ chính thì mở ngay trong khung */ }
   }
   openPalette(q);
+}
+// Chữ gợi ý của ô tìm co giãn theo bề rộng thực của ô: rộng thì đủ ý, hẹp thì ngắn lại, rất hẹp thì ẩn Ctrl K.
+{
+  const box = document.querySelector('.topbar .search');
+  const input = $('global-search');
+  const HINTS = [[400, 'Tìm paper, nội dung PDF, sổ tay, chat, lịch…', false], [330, 'Tìm paper, nội dung PDF, sổ tay…', true], [270, 'Tìm paper, PDF, sổ tay…', false], [210, 'Tìm paper, PDF, sổ tay…', true], [165, 'Tìm paper, PDF…', true], [120, 'Tìm paper…', true], [0, 'Tìm…', true]];
+  const fit = () => {
+    const w = box.getBoundingClientRect().width / (Number(getComputedStyle(document.documentElement).getPropertyValue('--ui-zoom')) || 1);
+    const [, text, narrow] = HINTS.find(([min]) => w >= min);
+    if (input.placeholder !== text) input.placeholder = text;
+    box.classList.toggle('s-narrow', narrow);
+  };
+  if (box && input) { new ResizeObserver(fit).observe(box); fit(); }
 }
 $('global-search').addEventListener('focus', (e) => { const q = e.target.value; e.target.value = ''; e.target.blur(); showPalette(q); });
 

@@ -98,6 +98,7 @@ ${steps([
       <li><b>arXiv ID, link arXiv, DOI, link OpenReview, ACL Anthology hoặc trang paper bất kỳ</b>: app tra cứu thẳng, tự tải abstract, toàn văn HTML của arXiv và file PDF nếu có.</li>
     </ul>
     Paper đã có trong thư viện được đánh dấu ${ui('✓ Đã có trong thư viện')}, kèm khung ${ui('Trong thư viện của bạn')} liệt kê các paper đã lưu khớp từ khoá. Bấm ${ui('Chọn')} ở một kết quả để tra cứu rồi trích xuất. Tick nhiều kết quả rồi bấm ${ui('Thêm vào hàng loạt')} để đưa cả nhóm sang tab ${ui('Hàng loạt')}.</li>
+  <li>Dưới ô tìm có hàng gợi ý ${ui('Theo đề tài của bạn')} (cụm từ khoá tách từ <a href="#/settings">Đề tài của bạn</a> trong Cài đặt) và ${ui('Tìm gần đây')}: bấm một cụm là tìm luôn. Khung ${ui('Vừa thêm gần đây')} liệt kê các paper mới lưu để mở lại đọc tiếp. Dán arXiv ID hay DOI của bài đã có thì bản xem trước báo ngay, trước khi trích xuất.</li>
   <li>${ui('File PDF')} nhận một file PDF từ máy: bấm vào ô chọn file hoặc kéo PDF thả đúng vào ô đó. Chọn nhiều file cùng lúc thì app chuyển sang chế độ hàng loạt. PDF thả ở trang khác không được nhập, để tránh thêm nhầm.</li>
   <li>${ui('Dán text')} dùng khi chỉ có abstract hoặc một đoạn văn. Nút ${ui('Tạo note trống')} tạo paper để tự điền tay, không gọi mô hình.</li>
   <li>${ui('Zotero / .bib / .ris')}: ${ui('Đọc thư viện Zotero')} đọc thẳng thư viện Zotero trên máy (tên, tác giả, năm, DOI, abstract, tag, collection, ghi chú, highlight và file PDF), không cần xuất file và không gọi mô hình. Chọn mục, chọn ${ui('Theo collection')} để mỗi collection thành một chủ đề, rồi ${ui('Nhập mục đã chọn')}. Thư viện ở chỗ khác thì dán đường dẫn thư mục dữ liệu (Zotero: Edit → Settings → Advanced → Files and Folders). Zotero đang mở vẫn đọc được. Mendeley: <i>File → Export</i> ra BibTeX, RIS hoặc CSL JSON rồi chọn file ở ô bên dưới.</li>
@@ -536,6 +537,15 @@ ${steps([
 <p>Các nhóm cài đặt khác:</p>
 <ul>
   <li><b>Trích xuất</b>: ngôn ngữ ghi chú, effort (Claude), số ký tự tối đa gửi đi, max output tokens, cách xử lý PDF, Semantic Scholar API key (tuỳ chọn, giúp tránh lỗi 429).</li>
+  <li><b>Giao diện &amp; cá nhân hoá</b> (cũng mở nhanh bằng nút bảng màu trên thanh trên cùng, ở mọi trang):
+    <ul>
+      <li><b>Chế độ</b>: sáng, tối hoặc theo Windows.</li>
+      <li><b>Chất liệu</b>: ${ui('Kính trong')} (mặc định, nền gradient phía sau các mảng kính mờ) hoặc ${ui('Đặc')}.</li>
+      <li><b>Màu chủ đề</b>: Kính (trắng ánh xanh, mặc định), Biển, Ngọc, Xanh lá, Cam, Đỏ, Hồng, Tím, Than chì, 7 sắc, Hoàng hôn, Cực quang, hoặc ${ui('Tự chọn')} một màu bất kỳ.</li>
+      <li><b>Độ trong suốt</b> 0–100%. Hộp thoại, menu và popup luôn giữ độ đục tối thiểu nên chữ vẫn đọc rõ khi kéo hết mức.</li>
+      <li><b>Độ gọn</b> (Gọn / Vừa / Thoáng) chỉnh khoảng cách giữa các khối, <b>Bo góc</b> chỉnh độ bo của thẻ và nút.</li>
+      <li>Bản desktop: app tự vẽ thanh tiêu đề theo giao diện. Thanh trên cùng là thanh tiêu đề kính, ba nút thu nhỏ / phóng to / đóng nằm ở góc phải. Kéo chỗ trống trên thanh trên cùng để di chuyển cửa sổ (kéo lên mép màn hình để Snap), bấm đúp để phóng to / thu về, kéo mép trên hoặc các cạnh để đổi kích thước.</li>
+    </ul></li>
   <li><b>Dịch khi bôi đen</b>, <b>Phông chữ &amp; cỡ chữ</b>.</li>
   <li><b>Bảng xếp hạng venue</b> và <b>Số trích dẫn</b>: cập nhật trực tuyến, phân loại lại.</li>
   <li><b>Sử dụng API &amp; chi phí</b>: token theo model trong tháng; nhập đơn giá để app ước tính chi phí. <b>Ngân sách AI / tháng</b>: app báo khi chạm mức cảnh báo (mặc định 80%); khi vượt thì tuỳ chọn ${ui('Chỉ cảnh báo')}, ${ui('Đổi sang model rẻ')} (Haiku, GPT-4o mini, Gemini Flash của cùng nhà cung cấp) hoặc ${ui('Chặn gọi AI')} tới hết tháng. Thanh màu cho biết đã dùng bao nhiêu.</li>

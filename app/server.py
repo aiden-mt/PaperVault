@@ -163,7 +163,7 @@ HOST = os.environ.get("PV_HOST") or CONFIG.get("host") or "127.0.0.1"
 PORT = int(os.environ.get("PV_PORT") or CONFIG.get("port") or 8765)
 MAX_BODY = 64 * 1024 * 1024
 # Phiên bản app (so với bản mới nhất trên GitHub Releases khi kiểm tra cập nhật). Tăng cùng lúc với tag phát hành.
-APP_VERSION = "1.3.7"
+APP_VERSION = "1.3.8"
 RELEASES_API = "https://api.github.com/repos/aiden-mt/PaperVault/releases/latest"
 RELEASES_PAGE = "https://github.com/aiden-mt/PaperVault/releases/latest"
 UA = "PaperVault/1.0 (local research assistant; +https://github.com)"
@@ -3563,11 +3563,20 @@ class Handler(BaseHTTPRequestHandler):
         return self.error(f"Không có API: {method} /api/{route}", 404)
 
 
+class QuietHTTPServer(ThreadingHTTPServer):
+    """Trang tải lại hay đóng khi request còn đang chạy thì trình duyệt ngắt kết nối: bỏ qua, không in traceback."""
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def start_server(host=None, port=None):
     """Tạo máy chủ (chưa chạy). port=0 -> hệ điều hành tự chọn cổng trống. Trả về (server, url)."""
     host = host or HOST
     port = PORT if port is None else port
-    srv = ThreadingHTTPServer((host, port), Handler)
+    srv = QuietHTTPServer((host, port), Handler)
     srv.daemon_threads = True
     return srv, f"http://{host}:{srv.server_address[1]}/"
 

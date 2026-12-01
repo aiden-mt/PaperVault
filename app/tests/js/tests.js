@@ -407,6 +407,35 @@ try {
     ok(base.max_tokens === 32000 && base.messages.length === 2, 'không sửa body gốc');
   });
 
+  await test('Giao diện: chuẩn hoá lựa chọn, bảng màu, trộn màu, hình nền', async () => {
+    const { normalizeAppearance, DEFAULT_APPEARANCE, PALETTES, mixHex, rotateHue, wallpapers } = await import('/js/appearance.js');
+    const d = normalizeAppearance(null);
+    eq([d.look, d.palette, d.glass, d.density, d.radius], ['glass', 'glass', 55, 'cozy', 'md']);
+    eq(DEFAULT_APPEARANCE.palette, 'glass');
+    const x = normalizeAppearance({ look: 'xyz', palette: 'không có', glass: 300, density: 'tiny', radius: 'lg', custom: 'red', uiScale: 999 });
+    eq([x.look, x.palette, x.glass, x.density, x.radius, x.custom, x.uiScale], ['glass', 'glass', 100, 'cozy', 'lg', '#2f7cf6', 150]);
+    eq(normalizeAppearance({ palette: 'custom', custom: '#ABCDEF', look: 'solid', glass: -5 }).custom, '#abcdef');
+    eq(normalizeAppearance({ glass: -5 }).glass, 0);
+    for (const id of ['glass', 'orange', 'purple', 'green', 'pink', 'rainbow', 'sunset', 'aurora', 'custom']) ok(PALETTES.some((p) => p.id === id), `thiếu bảng màu ${id}`);
+    ok(PALETTES.filter((p) => p.grad).every((p) => /gradient/.test(p.grad)), 'dải màu phải là gradient');
+    eq(mixHex('#000000', '#ffffff', 0.5), '#808080');
+    eq(mixHex('#ff0000', '#0000ff', 1), '#ff0000');
+    eq(rotateHue('#ff0000', 120), '#00ff00');
+    eq(rotateHue('#808080', 90), '#808080');
+    const w = wallpapers(PALETTES.find((p) => p.id === 'orange'), '#ea580c');
+    ok(/radial-gradient/.test(w.light) && /radial-gradient/.test(w.dark) && !/NaN|undefined/.test(w.light + w.dark), 'hình nền hỏng');
+  });
+
+  await test('Thêm paper: gợi ý từ khoá theo đề tài', async () => {
+    const { researchQueries } = await import('/js/papersearch.js');
+    const q = researchQueries('Tôi đang làm VQA tiếng Việt cho ảnh y tế, dùng backbone BLIP-2, vấn đề chính là thiếu dữ liệu và tốc độ inference trên GPU 8GB.');
+    ok(q.length >= 3 && q.length <= 5, `số gợi ý: ${q.length}`);
+    ok(q.some((s) => /VQA/.test(s)) && q.some((s) => /BLIP-2/.test(s)), `thiếu thuật ngữ: ${q.join(' | ')}`);
+    ok(q.every((s) => s.split(/\s+/).length <= 6), 'cụm quá dài');
+    eq(researchQueries(''), []);
+    eq(researchQueries('a, a, A'), []);
+  });
+
   await test('Menu chuột phải: mục theo ngữ cảnh, nhận diện ô nhập', async () => {
     const { menuItems, editableOf } = await import('/js/contextmenu.js');
     const ids = (o) => menuItems(o).map((x) => (x.sep ? '|' : `${x.id}${x.disabled ? '-' : ''}`)).join(' ');
